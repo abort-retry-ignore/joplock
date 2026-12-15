@@ -3,7 +3,7 @@
 const fs = require('fs');
 
 const { generateSeed } = require('../auth/mfaService');
-const { contentDispositionFilename, redirect, parseBody, sendJson } = require('./_helpers');
+const { contentDispositionFilename, redirect, parseBody, sendJson, decodePathSegment } = require('./_helpers');
 
 const handle = async (url, request, response, ctx) => {
 	const { authenticatedUser, settingsService, adminService, isJoplockAdmin, backupService, maintenance, itemService, itemWriteService, upstreamRequestContext, refreshDebugLogging } = ctx;
@@ -31,7 +31,7 @@ const handle = async (url, request, response, ctx) => {
 	// POST /admin/users/:id/password
 	const resetMatch = url.pathname.match(/^\/admin\/users\/([^/]+)\/password$/);
 	if (resetMatch && request.method === 'POST') {
-		const userId = decodeURIComponent(resetMatch[1]);
+		const userId = decodePathSegment(resetMatch[1]);
 		const body = await parseBody(request);
 		try {
 			await adminService.resetPassword(userId, body.password || '');
@@ -45,7 +45,7 @@ const handle = async (url, request, response, ctx) => {
 	// POST /admin/users/:id/disable|enable
 	const disableMatch = url.pathname.match(/^\/admin\/users\/([^/]+)\/(disable|enable)$/);
 	if (disableMatch && request.method === 'POST') {
-		const userId = decodeURIComponent(disableMatch[1]);
+		const userId = decodePathSegment(disableMatch[1]);
 		const enabled = disableMatch[2] === 'enable';
 		try {
 			await adminService.setEnabled(userId, enabled);
@@ -59,7 +59,7 @@ const handle = async (url, request, response, ctx) => {
 	// POST /admin/users/:id/delete
 	const deleteMatch = url.pathname.match(/^\/admin\/users\/([^/]+)\/delete$/);
 	if (deleteMatch && request.method === 'POST') {
-		const userId = decodeURIComponent(deleteMatch[1]);
+		const userId = decodePathSegment(deleteMatch[1]);
 		try {
 			await adminService.deleteUser(userId);
 			redirect(response, '/settings?saved=1&tab=admin');
@@ -72,7 +72,7 @@ const handle = async (url, request, response, ctx) => {
 	// POST /admin/users/:id/mfa/enable
 	const mfaEnableMatch = url.pathname.match(/^\/admin\/users\/([^/]+)\/mfa\/enable$/);
 	if (mfaEnableMatch && request.method === 'POST') {
-		const userId = decodeURIComponent(mfaEnableMatch[1]);
+		const userId = decodePathSegment(mfaEnableMatch[1]);
 		try {
 			const newSeed = generateSeed();
 			await settingsService.setTotpSeed(userId, newSeed);
@@ -86,7 +86,7 @@ const handle = async (url, request, response, ctx) => {
 	// POST /admin/users/:id/mfa/disable
 	const mfaDisableMatch = url.pathname.match(/^\/admin\/users\/([^/]+)\/mfa\/disable$/);
 	if (mfaDisableMatch && request.method === 'POST') {
-		const userId = decodeURIComponent(mfaDisableMatch[1]);
+		const userId = decodePathSegment(mfaDisableMatch[1]);
 		try {
 			await settingsService.clearTotpSeed(userId);
 			redirect(response, '/settings?saved=1&tab=admin');
@@ -162,7 +162,7 @@ const handle = async (url, request, response, ctx) => {
 	const downloadMatch = url.pathname.match(/^\/admin\/backups\/([^/]+)\/download$/);
 	if (downloadMatch && request.method === 'GET') {
 		try {
-			const fileName = decodeURIComponent(downloadMatch[1]);
+			const fileName = decodePathSegment(downloadMatch[1]);
 			const backup = await backupService.backupPath(fileName);
 			response.writeHead(200, {
 				'Cache-Control': 'no-store',
@@ -180,7 +180,7 @@ const handle = async (url, request, response, ctx) => {
 	const deleteBackupMatch = url.pathname.match(/^\/admin\/backups\/([^/]+)\/delete$/);
 	if (deleteBackupMatch && request.method === 'POST') {
 		try {
-			const fileName = decodeURIComponent(deleteBackupMatch[1]);
+			const fileName = decodePathSegment(deleteBackupMatch[1]);
 			await backupService.deleteBackup(fileName);
 			redirect(response, '/settings?saved=Backup+deleted&tab=admin');
 		} catch (error) {

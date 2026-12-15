@@ -7424,7 +7424,7 @@ function renderSharePeople(invitees) {
 
 	list.innerHTML = invitees.map(function(inv) {
 		var st = Number(inv.status);
-		var status = st === 1 ? 'Has access' : (st === 0 ? 'Pending' : 'Rejected');
+		var status = st === 1 ? 'Has access' : (st === 0 ? 'Invited' : 'Declined');
 		var canWrite = inv.can_write !== undefined ? !!Number(inv.can_write) : !!(inv.canWrite);
 		var email = inv.email || inv.user_email || inv.user_id || 'Unknown';
 		var id = inv.id || '';
@@ -7449,16 +7449,25 @@ function renderRecipientView(notebookId) {
 		'</div>';
 }
 
+// A share action's JSON answer; rejects with the server's message.
+function _shareJson(r) {
+	return r.json().catch(function(){ return {}; }).then(function(j) {
+		if (!r.ok) throw new Error(j.error || j.message || 'Request failed');
+		return j;
+	});
+}
+
 function leaveShareNotebook(notebookId) {
 	if (!confirm('Leave this shared notebook? You will lose access to its contents.')) return;
 	var shareId = window._shareId;
 	if (shareId) {
 		fetch('/api/web/shares/' + encodeURIComponent(shareId) + '/leave', { method: 'POST' })
+			.then(_shareJson)
 			.then(function() {
 				closeShareDialog();
-				if (window.htmx) htmx.ajax('GET', '/fragments/nav', { target: '#nav-panel', swap: 'innerHTML' });
+				_afterFolderChange();
 			})
-			.catch(function(e) { console.error('Failed to leave share', e); });
+			.catch(function(e) { alert(e.message || 'Could not leave the notebook'); });
 	}
 }
 
@@ -7473,10 +7482,11 @@ function toggleShareWrite(inviteId, checked) {
 function removeShareUser(inviteId) {
 	if (!confirm('Remove this user from the share?')) return;
 	fetch('/api/web/shares/invites/' + encodeURIComponent(inviteId), { method: 'DELETE' })
+		.then(_shareJson)
 		.then(function() {
 			if (window._shareNotebookId) openShareDialog(window._shareNotebookId);
 		})
-		.catch(function(e) { console.error('Failed to remove user', e); });
+		.catch(function(e) { alert(e.message || 'Could not remove the user'); });
 }
 
 function stopSharingNotebook(notebookId) {
@@ -7493,24 +7503,25 @@ function stopSharingNotebook(notebookId) {
 }
 
 // --- Share inbox ---
+// Invitations to notebooks other people shared with this user. The banner at the top
+// of the notebook list opens it; the list is fetched fresh every time.
 function openShareInbox() {
-	var modal = document.getElementById('share-inbox-modal');
-	var backdrop = document.getElementById('share-inbox-backdrop');
-	if (!modal || !backdrop) {
-		fetch('/fragments/shares/inbox')
-			.then(function(r) { return r.text(); })
-			.then(function(html) {
-				var div = document.createElement('div');
-				div.innerHTML = html;
-				while (div.firstChild) document.body.appendChild(div.firstChild);
-				setTimeout(function() { openShareInbox(); }, 50);
+	fetch('/fragments/shares/inbox')
+		.then(function(r) { return r.text(); })
+		.then(function(html) {
+			['share-inbox-modal', 'share-inbox-backdrop'].forEach(function(id) {
+				var old = document.getElementById(id);
+				if (old) old.remove();
 			});
-		return;
-	}
-	if (modal.parentNode !== document.body) document.body.appendChild(modal);
-	if (backdrop.parentNode !== document.body) document.body.appendChild(backdrop);
-	modal.hidden = false;
-	backdrop.hidden = false;
+			var div = document.createElement('div');
+			div.innerHTML = html;
+			while (div.firstChild) document.body.appendChild(div.firstChild);
+			var modal = document.getElementById('share-inbox-modal');
+			var backdrop = document.getElementById('share-inbox-backdrop');
+			if (modal) modal.hidden = false;
+			if (backdrop) backdrop.hidden = false;
+		})
+		.catch(function(e) { console.error('Failed to load share invitations', e); });
 }
 
 function closeShareInbox() {
@@ -7520,24 +7531,28 @@ function closeShareInbox() {
 	if (backdrop) backdrop.hidden = true;
 }
 
-function acceptShareInvite(inviteId) {
-	fetch('/api/web/shares/invites/' + encodeURIComponent(inviteId) + '/accept', { method: 'POST' })
-		.then(function(r) { return r.json(); })
+// Accept or decline one invitation, then refresh the notebook list (which also
+// refreshes its invitation banner).
+function _answerShareInvite(inviteId, answer) {
+	var errorEl = document.getElementById('share-inbox-error');
+	if (errorEl) { errorEl.hidden = true; errorEl.textContent = ''; }
+	var row = document.querySelector('.share-inbox-item[data-invite-id="' + String(inviteId).replace(/"/g, '') + '"]');
+	if (row) row.querySelectorAll('button').forEach(function(b) { b.disabled = true; });
+	return fetch('/api/web/shares/invites/' + encodeURIComponent(inviteId) + '/' + answer, { method: 'POST' })
+		.then(_shareJson)
 		.then(function() {
-			closeShareInbox();
-			if (window.htmx) htmx.ajax('GET', '/fragments/nav', { target: '#nav-panel', swap: 'innerHTML' });
+			if (row) row.remove();
+			if (!document.querySelector('.share-inbox-item')) closeShareInbox();
+			_afterFolderChange();
 		})
-		.catch(function(e) { console.error('Failed to accept share', e); });
+		.catch(function(e) {
+			if (row) row.querySelectorAll('button').forEach(function(b) { b.disabled = false; });
+			if (errorEl) { errorEl.textContent = e.message || 'Something went wrong'; errorEl.hidden = false; }
+		});
 }
 
-function rejectShareInvite(inviteId) {
-	fetch('/api/web/shares/invites/' + encodeURIComponent(inviteId) + '/reject', { method: 'POST' })
-		.then(function() {
-			var item = document.querySelector('[data-invite-id="' + inviteId + '"]');
-			if (item) item.remove();
-		})
-		.catch(function(e) { console.error('Failed to reject share', e); });
-}
+function acceptShareInvite(inviteId) { return _answerShareInvite(inviteId, 'accept'); }
+function rejectShareInvite(inviteId) { return _answerShareInvite(inviteId, 'reject'); }
 
 function openShareForFolderFromMenu() {
 	if (!_folderMenuState || !_folderMenuState.id) return;

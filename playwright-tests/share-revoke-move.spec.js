@@ -3,6 +3,7 @@
 const { test: base, expect } = require('@playwright/test');
 const {
 	acceptDialogs,
+	acceptShareInvitation,
 	hasAdminCredentials,
 	login,
 	loginAs,
@@ -49,6 +50,7 @@ test.describe('share revoke leave stop', () => {
 		await closeShareDialog(ownerPage);
 
 		await loginAs(readerPage, SHARE_READER_EMAIL, SHARE_READER_PASSWORD);
+		await acceptShareInvitation(readerPage, folder);
 		await expect(readerPage.locator(`[data-folder-title="${folder}"]`)).toBeVisible({ timeout: 15000 });
 
 		await openShareModalForNotebook(ownerPage, folder);
@@ -63,10 +65,11 @@ test.describe('share revoke leave stop', () => {
 		await teardownTestData(ownerPage, { folders: [folder] });
 	});
 
-	test('reader leaves shared notebook — loses access', async ({ ownerPage, readerPage }) => {
-		test.skip('flaky: login timeout on re-used context');
+	test('reader leaves shared notebook — loses access', async ({ ownerPage, readerPage }, testInfo) => {
+		test.skip(testInfo.project.name !== 'desktop');
 		if (!hasAdminCredentials()) test.skip();
 		await acceptDialogs(ownerPage);
+		await acceptDialogs(readerPage);
 
 		const folder = slug('share-lv');
 		await login(ownerPage);
@@ -75,11 +78,15 @@ test.describe('share revoke leave stop', () => {
 		await closeShareDialog(ownerPage);
 
 		await loginAs(readerPage, SHARE_READER_EMAIL, SHARE_READER_PASSWORD);
+		await acceptShareInvitation(readerPage, folder);
 		await expect(readerPage.locator(`[data-folder-title="${folder}"]`)).toBeVisible({ timeout: 15000 });
 
 		await leaveSharedNotebook(readerPage, folder);
 		await readerPage.reload();
 		await expect(readerPage.locator(`[data-folder-title="${folder}"]`)).not.toBeVisible({ timeout: 10000 });
+		// Leaving is the recipient's; the owner's notebook stays.
+		await ownerPage.reload();
+		await expect(ownerPage.locator(`[data-folder-title="${folder}"]`)).toBeVisible();
 
 		await readerPage.close();
 		await teardownTestData(ownerPage, { folders: [folder] });
@@ -99,6 +106,7 @@ test.describe('share revoke leave stop', () => {
 		await closeShareDialog(ownerPage);
 
 		await loginAs(readerPage, SHARE_READER_EMAIL, SHARE_READER_PASSWORD);
+		await acceptShareInvitation(readerPage, folder);
 		await expect(readerPage.locator(`[data-folder-title="${folder}"]`)).toBeVisible({ timeout: 15000 });
 
 		await openShareModalForNotebook(ownerPage, folder);
@@ -126,6 +134,7 @@ test.describe('share revoke leave stop', () => {
 		await closeShareDialog(ownerPage);
 
 		await loginAs(readerPage, SHARE_READER_EMAIL, SHARE_READER_PASSWORD);
+		await acceptShareInvitation(readerPage, folder);
 		await expect(readerPage.locator(`[data-folder-title="${folder}"]`)).toBeVisible({ timeout: 15000 });
 		await openShareModalForNotebook(readerPage, folder);
 

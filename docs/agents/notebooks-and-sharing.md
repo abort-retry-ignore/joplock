@@ -6,22 +6,27 @@
 ## Sharing Ownership Model
 
 - One authoritative tree owned by sharer (`owner_id` never transferred).
-- Recipients gain access via Joplin `user_items` + accepted `share_users` (auto-accept on invite).
+- **Joplin Server decides who sees what, never Joplock** (do not regress). An invitation stays **pending** until the recipient accepts it, in Joplock or in any Joplin app; accept / decline / remove a person / leave / stop sharing all go through the server's API (`/api/share_users/:id`, `/api/shares/:id`, the recipient's own session where it is their action). Only then does the server write the recipient's `user_items` rows **and the change events** their Joplin apps sync from. Joplock reads those rows (`itemAccessExpression`: `user_items.item_id` is **`items.id`**, the server's row id, not the Joplin `jop_id`).
+  - Why: Joplock used to mark invitations accepted with a database write and keep its own `user_items` rows keyed by `jop_id`. No Joplin app reads those, and the server's accept step (the only thing that gives a recipient the notebook) never ran: a notebook shared from Joplock never reached the recipient's Joplin apps (GitHub #5), and one shared from a Joplin app never showed in Joplock (#4). Removing someone with a database delete also left them the notebook in their Joplin apps.
+  - Existing data: `app/items/shareMigration.js` runs at startup (after the indexes). Invitations an older Joplock accepted by itself, which the server never acted on, go back to pending (so the recipient gets an invitation instead of silently losing the notebook); Joplock's own `jop_id` rows are deleted. Idempotent.
+- **Recipients answer invitations** in the inbox: a banner at the top of the notebook list (`.share-inbox-banner`, desktop nav and mobile folders; a lazy `hx-trigger="load"` slot, so every list render refreshes it) opens `#share-inbox-modal` (Accept / Decline). `GET /api/web/shares/invitations` lists them as JSON. Only the invitation's own recipient may answer it.
+- **End-to-end encrypted invitations are not accepted in Joplock**: accepting needs the notebook key re-encrypted for the recipient, which only a Joplin app can do (409, the inbox shows Decline only). `share_users.master_key` is JSON, and Joplin apps send the text `"null"` for "no key": parse it (`hasMasterKey`), never test it for truthiness.
 - **Vault notebooks cannot be shared**: `POST /api/web/shares` rejects them with 400 `Vault notebooks cannot be shared` (`app/routes/shares.js`).
 - `share_users.can_write` controls whether recipients can edit shared notes (default `1` — editable). Only the owner can move, delete, or stop-share.
 - Move into a shared notebook sets `share_id`; move out clears it and drops recipient access to that item.
 - Revoke/stop sharing removes recipient access; owner keeps folders/notes in place.
-- Recipients can leave a shared notebook via the share dialog ("Leave notebook" button) → removes their `share_users` row + `user_items` entries.
+- Recipients can leave a shared notebook via the share dialog ("Leave notebook" button). This is Joplin's own leave: the recipient's session deletes the share's top notebook, and the server, seeing a recipient delete a **shared root**, removes them from the share and keeps the notebook for its owner. The server recognises a shared root only as a top-level notebook with the share id in `jop_share_id`; for anything else the same request is an ordinary delete **for everyone**, so the route checks that first and refuses (409) otherwise.
 - Only the share owner sees invite/remove/stop controls in the share dialog. Recipients see only their own access status and the Leave button.
 
 ### Shared-note guard layers
 
+- **`itemService.database` must stay exposed** (`createItemService` returns it). Every share check below reads `share_users` through it and quietly takes a "no database" branch without it. It was missing until 2026-12, so in production a recipient was always refused writes whatever "Can edit" said (while the editor looked editable, so every save failed with 403), and a recipient's share dialog carried no share id, so "Leave notebook" did nothing. Pinned in `tests/shareInvitations.test.js` and `playwright-tests/nested-share.spec.js`.
 - **Route layer** (`app/routes/fragments.js`, `app/routes/api.js`): `resolveItemShareAccess` → `assertCanWrite`/`assertOwnerForDestructive` on create/update/delete/restore/move. `canWrite` respects `share_users.can_write` for recipients. Owner-only for move/delete regardless of `can_write`. Recipient creates in shared folder blocked with 403.
 - **Proxy layer** (`app/proxy/shareProxyGuard.js`): inspects PUT and DELETE sync-proxy requests. PUT checks `resolveItemShareAccess` → `canWrite`. DELETE is owner-only. Inherits `noteIdFromItemPath`/`bufferRequest` from vault proxy guard.
 - **Editor UI** (`app/templates/fragments.js`, `public/app.js`): `editorFragment` accepts `canWrite` param from route handler (queries `share_users.can_write`). When `canWrite=false` renders read-only banner, disables folder select, hides delete button, sets `contenteditable="false"` on title. When `canWrite=true` the editor is fully interactive.
 - **Share-id propagation** (`app/items/shareAccess.js` for the field derivation, `app/routes/shares.js` for the write): `deriveShareFieldsForMove(targetFolder)` returns `{ shareId, isShared }` from the target folder, so a move sets/clears `share_id`. `ensureShareIdsOnNotebook()` writes `share_id` directly to the items DB content JSON. `createNote`/`updateNote` serialize these fields into Joplin note metadata.
-- **Share dialog API** (`app/routes/shares.js`): uses Joplin Server's `/api/shares/:id/users` endpoints (not deprecated `/api/share_users`). PATCH/ACCEPT/REJECT/DELETE operations use DB-only writes since Joplin Server's newer API doesn't support mutations on individual share_users. `can_write` column managed via direct `share_users` table updates. The module also exports helpers reused elsewhere: `autoAcceptShareUser`, `populateUserItems`, `ensureShareIdsOnNotebook`, `STATUS_ACCEPTED`/`STATUS_WAITING`.
-- **Never decode `items.content` for every item in share SQL** (`app/routes/shares.js`): `items` also holds binary resource blobs (`jop_type 0`, every uploaded image/PDF). `convert_from(content,'UTF8')` raises on them and aborts the whole statement — and the routes swallow DB errors, so invites silently stopped fanning out `user_items` (shared notebook never appeared) and revoke/stop-sharing silently left access behind as soon as the owner had one attachment. Read `share_id` only through `shareIdOf()` (a `CASE WHEN jop_type IN (1, 2)` guard; SQL gives no AND/OR evaluation-order guarantee). Pinned by `tests/sharesBinaryItems.test.js`.
+- **Share dialog API** (`app/routes/shares.js`): invite = `POST /api/shares/:id/users`; accept / decline = `PATCH /api/share_users/:id {status: 1|2}` with the **recipient's** session; remove a person = `DELETE /api/share_users/:id` (owner); stop sharing = `DELETE /api/shares/:id`. `can_write` ("Can edit") is Joplock's own column (Joplin Server has none) and is the only `share_users` field Joplock writes directly; `PATCH /api/web/shares/invites/:id` refuses anything else, so an owner can never accept on a recipient's behalf. On invite, `ensureShareIdsOnNotebook` also stamps the `jop_share_id` column on the subtree, because the server gives an accepting recipient exactly the items whose column names the share, and notebooks shared before 2026-10 carried the id only in the item JSON.
+- **Never decode `items.content` for every item in share SQL** (`app/routes/shares.js`): `items` also holds binary resource blobs (`jop_type 0`, every uploaded image/PDF). `convert_from(content,'UTF8')` raises on them and aborts the whole statement — and the routes swallow DB errors, so (when Joplock still wrote its own access rows) invites silently stopped granting access and revoke/stop-sharing silently left it behind as soon as the owner had one attachment. Read `share_id` only through `shareIdOf()` (a `CASE WHEN jop_type IN (1, 2)` guard; SQL gives no AND/OR evaluation-order guarantee). Pinned by `tests/sharesBinaryItems.test.js`.
 
 ### File map
 
@@ -34,8 +39,11 @@
 | API write gates | `app/routes/api.js` |
 | Share dialog template | `app/templates/shares.js` |
 | Share dialog client | `public/app.js` (openShareDialog, inviteToShare, toggleShareWrite, leaveShareNotebook, etc.) |
+| Invitation inbox | `shareInboxSlot` / `shareInboxBanner` / `shareInboxModal` in `app/templates/shares.js`; `GET /fragments/shares/inbox(-banner)`; `openShareInbox`, `acceptShareInvite`, `rejectShareInvite` in `public/app.js` |
+| Repair of shares made by older Joplock versions | `app/items/shareMigration.js` (run from `server.js`) |
 | Read-only editor | `app/templates/fragments.js` (editorFragment) |
-| Unit tests | `tests/shareAccess.test.js`, `tests/shareProxyGuard.test.js`, `tests/shareWriteGuards.test.js` |
+| Unit tests | `tests/shareInvitations.test.js` (invite / accept / decline / remove / leave / stop, against a stand-in Joplin Server), `tests/shareAccess.test.js`, `tests/shareProxyGuard.test.js`, `tests/shareWriteGuards.test.js` |
+| Real Joplin client | `integration-tests/joplin-sharing.test.js` (both directions: Joplock to a Joplin app, a Joplin app to Joplock) |
 | Playwright tests | `playwright-tests/share-modal.spec.js`, `playwright-tests/share-access.spec.js`, `playwright-tests/share-revoke-move.spec.js` |
 
 ## Nested Notebooks
@@ -48,7 +56,7 @@ Joplin notebooks nest via the folder's `parent_id`. Joplock renders, creates, mo
 |---|---|
 | Pure tree helpers (build/flatten/descendants/ancestors/roll-up counts/`canNestUnder`/option labels) | `app/items/folderTree.js` |
 | Create / move / delete / share-eligibility rules, shared by fragment + JSON routes | `app/items/folderOps.js` (`ctx.folderOps`, built in `createServer.js`) |
-| Subtree share stamping, recipient grant/revoke | `app/routes/shares.js` (`collectSubtreeItems`, `setShareOnItems`, `createShareSync`) |
+| Subtree share stamping (recipients follow via Joplin Server) | `app/routes/shares.js` (`collectSubtreeItems`, `setShareOnItems`, `createShareSync`) |
 | Sync-proxy guard (no notebooks under a vault) | `app/proxy/vaultProxyGuard.js` (`enforceFolderWrite`) |
 | Desktop tree markup | `navigationFragment` in `app/templates/fragments.js` |
 | Mobile tree markup | `mobileFoldersFragment` in `app/templates/mobile.js` |
@@ -117,10 +125,10 @@ Pin a notebook to the top of the list: **Pin to top / Unpin from top** in the de
 - **Sharing:**
   - Only the owner creates/moves/deletes inside a share (recipients get 403).
   - A **share root stays top level** (Joplin's rule): moving one under anything is refused ("Stop sharing…"); sharing a nested notebook **lifts it to the top level first** (`prepareForShare`; the share dialog says so); a notebook already inside a share cannot be shared again; a subtree containing a vault cannot be shared.
-  - `ensureShareIdsOnNotebook` now stamps the **whole subtree** (every sub-notebook and the notes directly in each), writing `share_id`/`is_shared` into the item JSON **and** the `jop_share_id` column (falls back to JSON only if a server lacks the column). Creating a sub-notebook in a share inherits it; moving a subtree into/out of a share re-stamps it and grants/revokes recipient `user_items` (`createShareSync.setSubtreeShare`).
-  - **Subtree share changes go through the API.** `createShareSync.setSubtreeShare` re-saves every notebook and note of the subtree with the new share fields (`itemWriteService`, lossless thanks to pass-through) so Joplin Server emits change events. Silent database writes are invisible to stock clients: a subtree moved **out** of a share used to stay in the recipient's Joplin app. Items the API cannot rewrite (Joplin-encrypted) get the database sweep only. Verified with a real client recipient in `integration-tests/joplin-sharing.test.js`.
+  - `ensureShareIdsOnNotebook` now stamps the **whole subtree** (every sub-notebook and the notes directly in each), writing `share_id`/`is_shared` into the item JSON **and** the `jop_share_id` column (falls back to JSON only if a server lacks the column). Creating a sub-notebook in a share inherits it; moving a subtree into/out of a share re-stamps it (`createShareSync.setSubtreeShare`).
+  - **Subtree share changes go through the API.** `createShareSync.setSubtreeShare` re-saves every notebook and note of the subtree with the new share fields (`itemWriteService`, lossless thanks to pass-through) so Joplin Server emits change events, and those are what add or remove the items for every recipient (in Joplock and their Joplin apps). The server applies them on a **10 s task**, so a recipient sees a move a few seconds later (tests poll for it). Silent database writes are invisible to stock clients: a subtree moved **out** of a share used to stay in the recipient's Joplin app. Items the API cannot rewrite (Joplin-encrypted) get the database sweep only. Verified with a real client recipient in `integration-tests/joplin-sharing.test.js`.
   - **Stopping a share clears the dead `share_id` from the owner's whole tree** (notebook, sub-notebooks, notes; JSON and `jop_share_id`), like Joplin's own `unshareFolder`. Left in place, Joplin Server answers any later write of those items with `share not found` (422 — the note could no longer be edited or trashed) and **silently refuses to delete a root folder that still carries a share id** (returns 200, does nothing). Pinned by `playwright-tests/nested-share.spec.js` step 6.
-  - Recipient access keeps the existing Joplock convention: `user_items.item_id` holds the **`jop_id`** (Joplin Server's own fan-out uses `items.id`, which `itemAccessExpression` does not read).
+  - Recipient access is Joplin Server's own `user_items` rows (`item_id` = `items.id`); Joplock writes none (see Sharing Ownership Model).
 - `updateFolder` now preserves `created_time`, `user_created_time`, `icon` and `master_key_id` (a rename/move used to reset them).
 
 ### Endpoints
@@ -129,6 +137,6 @@ Pin a notebook to the top of the list: **Pin to top / Unpin from top** in the de
 - `GET /fragments/folder-options?exclude=<id>&selected=<id>` → `<option>`s in tree order; the excluded subtree, vaults and foreign shares are `disabled`.
 - `GET /fragments/nav?folderId=<id>&withSelect=1` highlights/opens a notebook and refreshes the open note's notebook `<select>` (used after a move).
 
-### Known pre-existing sharing gaps (not caused by nesting; not fixed here)
+### Notes created in or moved out of a share
 
-Verified live while building this: a **note created in a shared notebook after the share** is not visible to a Joplock recipient, and a **note moved out of a share stays visible** to the recipient (the note write paths never call grant/revoke; only folder operations do). Fixing means calling `createShareSync.setItemsShare` from the note create/move paths.
+These used to be gaps for **Joplock** recipients (Joplock's own access rows were only written by folder operations). Joplock now reads the server's rows, so a note created in a share, or moved out of one, through the API follows the same server rules as for a Joplin-app recipient (applied by the 10 s share task).

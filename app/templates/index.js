@@ -23,7 +23,8 @@ module.exports = {
 	// shares
 	shareDialog: shares.shareDialog,
 	shareInviteesList: shares.shareInviteesList,
-	shareInboxBadge: shares.shareInboxBadge,
+	shareInboxSlot: shares.shareInboxSlot,
+	shareInboxBanner: shares.shareInboxBanner,
 	shareInboxModal: shares.shareInboxModal,
 
 	// fragments

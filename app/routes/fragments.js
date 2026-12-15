@@ -5,10 +5,12 @@ const {
 	parseBody, TRASH_FOLDER_ID, ALL_NOTES_FOLDER_ID, selectedFolderForNav,
 	mapNavNotes, nextConflictCopyTitle, navPanelOob, rebuildNavOob, assertVaultNoteBodyEncrypted,
 	assertShareWriteAccess,
+	decodePathSegment,
 } = require('./_helpers');
 const {
 	resolveItemShareAccess, resolveFolderShareState, assertCanWrite, assertOwnerForDestructive, deriveShareFieldsForMove,
 } = require('../items/shareAccess');
+const { pendingInvitations } = require('./shares');
 const templates = require('../templates');
 
 const editorPanelOob = html => `<div id="editor-panel" hx-swap-oob="innerHTML">${html}</div>`;
@@ -27,7 +29,7 @@ const createdNoteFallback = (created, parentId, title = 'Untitled note', body = 
 const handle = async (url, request, response, ctx) => {
 	const { sendHtml, authenticatedUser, itemService, itemWriteService, folderOps,
 		historyService, upstreamRequestContext, navData, userSettings, saveLastNoteState,
-		plainNoteTitle, vaultService } = ctx;
+		plainNoteTitle, vaultService, database } = ctx;
 
 	// Helper: enrich a note with vault info from its parent folder
 	const enrichNoteWithVault = async (userId, note, folders) => {
@@ -59,9 +61,22 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="empty-hint">Session expired.</div>'); return true; }
-			sendHtml(response, 200, templates.shareInboxModal([]));
+			sendHtml(response, 200, templates.shareInboxModal(await pendingInvitations(database, itemService, auth.user.id)));
 		} catch (error) {
 			sendHtml(response, error.statusCode || 500, `<div class="empty-hint">Error: ${templates.escapeHtml(error.message || `${error}`)}</div>`);
+		}
+		return true;
+	}
+
+	// GET /fragments/shares/inbox-banner — fills the slot at the top of the notebook
+	// list (desktop nav and mobile folders): a banner while invitations wait, else nothing.
+	if (url.pathname === '/fragments/shares/inbox-banner' && request.method === 'GET') {
+		try {
+			const auth = await authenticatedUser(request);
+			if (auth.error) { sendHtml(response, 200, ''); return true; }
+			sendHtml(response, 200, templates.shareInboxBanner(await pendingInvitations(database, itemService, auth.user.id)));
+		} catch {
+			sendHtml(response, 200, ''); // a banner is never worth an error in the notebook list
 		}
 		return true;
 	}
@@ -71,7 +86,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="empty-hint">Session expired.</div>'); return true; }
-			const notebookId = decodeURIComponent(url.pathname.slice('/fragments/shares/'.length).split('/')[0] || '');
+			const notebookId = decodePathSegment(url.pathname.slice('/fragments/shares/'.length).split('/')[0] || '');
 			if (!notebookId || notebookId === 'inbox') {
 				sendHtml(response, 400, '<div class="empty-hint">Notebook id required.</div>');
 				return true;
@@ -154,7 +169,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="empty-hint">Session expired.</div>'); return true; }
-			const folderId = decodeURIComponent(url.pathname.slice('/fragments/folders/'.length));
+			const folderId = decodePathSegment(url.pathname.slice('/fragments/folders/'.length));
 			await folderOps.deleteFolder({ user: auth.user, folderId, requestContext: upstreamRequestContext(request) });
 			const { folders: dfFolders, counts: dfCounts } = await navData(auth.user.id);
 			sendHtml(response, 200, templates.navigationFragment(dfFolders, dfCounts, '', '') + templates.folderSelectOob(dfFolders));
@@ -169,7 +184,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="empty-hint">Session expired.</div>'); return true; }
-			const folderId = decodeURIComponent(url.pathname.slice('/fragments/folders/'.length));
+			const folderId = decodePathSegment(url.pathname.slice('/fragments/folders/'.length));
 			const body = await parseBody(request);
 			const hasTitle = Object.prototype.hasOwnProperty.call(body, 'title');
 			const hasParent = Object.prototype.hasOwnProperty.call(body, 'parentId');
@@ -321,7 +336,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="empty-hint">Session expired.</div>'); return true; }
-			const noteId = decodeURIComponent(url.pathname.slice('/fragments/notes/'.length));
+			const noteId = decodePathSegment(url.pathname.slice('/fragments/notes/'.length));
 			let existing = await itemService.noteByUserIdAndJopId(auth.user.id, noteId);
 			if (!existing) existing = await itemService.noteByUserIdAndJopId(auth.user.id, noteId, { deleted: 'only' });
 			if (!existing) { sendHtml(response, 404, '<div class="empty-hint">Note not found.</div>'); return true; }
@@ -349,7 +364,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="empty-hint">Session expired.</div>'); return true; }
-			const noteId = decodeURIComponent(url.pathname.slice('/fragments/notes/'.length, -'/restore'.length));
+			const noteId = decodePathSegment(url.pathname.slice('/fragments/notes/'.length, -'/restore'.length));
 			const [existing, folders] = await Promise.all([
 				itemService.noteByUserIdAndJopId(auth.user.id, noteId, { deleted: 'only' }),
 				itemService.foldersByUserId(auth.user.id),
@@ -439,7 +454,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="editor-empty">Session expired.</div>'); return true; }
-			const noteId = decodeURIComponent(url.pathname.slice('/fragments/editor/'.length));
+			const noteId = decodePathSegment(url.pathname.slice('/fragments/editor/'.length));
 			const currentFolderId = url.searchParams.get('currentFolderId') || '';
 			const currentSettings = await userSettings(auth.user.id);
 			const [note, folders, vaultFolderIds] = await Promise.all([
@@ -464,8 +479,8 @@ const handle = async (url, request, response, ctx) => {
 			sendHtml(response, 200, mobileRequested
 				? templates.mobileEditorFragment(enrichedNote, enrichedFolders, currentFolderId || note.parentId, auth.user.id, canWrite)
 				: templates.editorFragment(enrichedNote, enrichedFolders, currentFolderId || note.parentId, auth.user.id, canWrite));
-		} catch {
-			sendHtml(response, 500, '<div class="editor-empty">Error</div>');
+		} catch (error) {
+			sendHtml(response, error.statusCode || 500, '<div class="editor-empty">Error</div>');
 		}
 		return true;
 	}
@@ -475,7 +490,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<span class="autosave-error">Session expired</span>'); return true; }
-			const noteId = decodeURIComponent(url.pathname.slice('/fragments/editor/'.length));
+			const noteId = decodePathSegment(url.pathname.slice('/fragments/editor/'.length));
 			const body = await parseBody(request);
 			const currentSettings = await userSettings(auth.user.id);
 			const baseUpdatedTime = Number(body.baseUpdatedTime || 0);

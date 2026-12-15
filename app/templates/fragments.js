@@ -12,6 +12,7 @@ const {
 	svgLockOpen,
 	svgPin,
 } = require('./shared');
+const { shareInboxSlot } = require('./shares');
 const { renderHtmlNote } = require('../htmlNoteRenderer');
 const { buildFolderTree, flattenFolderTree, rollupCounts, folderOptionLabel, folderPathString, inAlphabeticalOrder } = require('../items/folderTree');
 
@@ -264,7 +265,7 @@ const navigationFragment = (folders, countsOrNotes, selectedFolderId, selectedNo
 			onclick="toggleFolderSort()"><span class="sort-on-alpha">A&ndash;Z</span><span class="sort-on-recent">Recent</span></button>
 		<button class="btn btn-sm" title="New notebook"
 			onclick="event.preventDefault();openNewFolderModal()">+</button>
-	</div><div class="nav-items">${isSearchMode ? '' : '<div class="nav-drop-root" id="nav-drop-root">Drop here to move to the top level</div>'}${folderSections || '<div class="empty-hint">No notebooks yet</div>'}</div>
+	</div><div class="nav-items">${isSearchMode ? '' : `${shareInboxSlot()}<div class="nav-drop-root" id="nav-drop-root">Drop here to move to the top level</div>`}${folderSections || '<div class="empty-hint">No notebooks yet</div>'}</div>
 	<div class="folder-context-menu" id="folder-context-menu" hidden>
 		<button type="button" class="folder-context-item" id="folder-ctx-pin" onclick="togglePinFromMenu()">Pin to top</button>
 		<button type="button" class="folder-context-item" onclick="editFolderFromMenu()">Edit notebook</button>

@@ -138,8 +138,14 @@ const NOTE_PAGE_SIZE = 100;
 const VIRTUAL_ALL_NOTES_ID = '__all__';
 const VIRTUAL_TRASH_ID = '__trash__';
 
+// What a user may see: their own items, plus everything Joplin Server has given them
+// in `user_items`. Joplin Server keys those rows by `items.id` (its internal row id,
+// NOT the Joplin `jop_id`) and writes them itself when a share invitation is
+// accepted, so a notebook shared from any Joplin app shows up here exactly as it
+// does in the recipient's Joplin apps. (Joplock used to write its own rows keyed by
+// jop_id; see shareMigration.js.)
 const itemAccessExpression = () => `
-	(items.owner_id = $1 OR items.jop_id IN (
+	(items.owner_id = $1 OR items.id IN (
 		SELECT ui.item_id FROM user_items ui
 		WHERE ui.user_id = $1
 	))`;
@@ -182,6 +188,11 @@ const ensureIndexes = async database => {
 
 const createItemService = database => {
 	return {
+		// The share checks (shareAccess.js, shareProxyGuard.js, the share dialog and editor
+		// fragments) read share_users through this. It was missing, so all of them silently
+		// took their "no database" branch in production: a recipient was always read-only
+		// whatever "Can edit" said, and their share dialog had no share to leave.
+		database,
 		async foldersByUserId(userId) {
 			const result = await database.query(`
 				SELECT id, jop_id, jop_parent_id, jop_updated_time, created_time, content, owner_id, jop_encryption_applied, jop_share_id

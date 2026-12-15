@@ -4,7 +4,7 @@ const fs = require('fs');
 
 const { sessionIdFromHeaders } = require('../auth/cookies');
 const { RECOVERY_COOKIE } = require('../recoveryService');
-const { contentDispositionFilename, parseBody, redirect, sendJson } = require('./_helpers');
+const { contentDispositionFilename, parseBody, redirect, sendJson, decodePathSegment } = require('./_helpers');
 
 const recoveryCookie = token => `${RECOVERY_COOKIE}=${encodeURIComponent(token)}; Path=/recovery; HttpOnly; SameSite=Lax; Max-Age=1800`;
 const expiredRecoveryCookie = () => `${RECOVERY_COOKIE}=; Path=/recovery; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
@@ -109,7 +109,7 @@ const handle = async (url, request, response, ctx) => {
 	const downloadMatch = url.pathname.match(/^\/recovery\/backups\/([^/]+)\/download$/);
 	if (downloadMatch && request.method === 'GET') {
 		try {
-			const fileName = decodeURIComponent(downloadMatch[1]);
+			const fileName = decodePathSegment(downloadMatch[1]);
 			const backup = await backupService.backupPath(fileName);
 			response.writeHead(200, {
 				'Cache-Control': 'no-store',

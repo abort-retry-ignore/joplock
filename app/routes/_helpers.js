@@ -436,6 +436,19 @@ const assertShareWriteAccess = async (itemService, userId, itemId) => {
 	assertCanWrite(access);
 };
 
+// A %-escaped path segment (an id, a file name). A malformed escape is the client's
+// mistake, so it is a 400 (routes answer error.statusCode), never an exception that
+// escapes the route.
+const decodePathSegment = value => {
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		const error = new Error('Malformed URL');
+		error.statusCode = 400;
+		throw error;
+	}
+};
+
 module.exports = {
 	chooseEncoding,
 	matchesEtag,
@@ -447,6 +460,8 @@ module.exports = {
 	makeSendHtml,
 	expiredSessionCookie,
 	redirect,
+	// request
+	decodePathSegment,
 	// body
 	readBody,
 	readRawBody,

@@ -10,6 +10,7 @@ const {
 	svgLockClosed,
 	svgPin,
 } = require('./shared');
+const { shareInboxSlot } = require('./shares');
 const { flattenFolderTree, rollupCounts } = require('../items/folderTree');
 
 const mobileFoldersFragment = (folders, countsOrNotes) => {
@@ -64,7 +65,7 @@ const mobileFoldersFragment = (folders, countsOrNotes) => {
 			<span class="mobile-folder-arrow">&#8250;</span>
 		</button>`;
 	}).join('');
-	return `${allRow}${folderRows || '<div class="empty-hint" style="padding:24px 16px;text-align:center"><div style="font-size:40px;margin-bottom:8px">&#128193;</div><div>No notebooks yet</div><div style="font-size:12px;color:var(--text-muted);margin-top:4px">Create one in the desktop app</div></div>'}`;
+	return `${shareInboxSlot()}${allRow}${folderRows || '<div class="empty-hint" style="padding:24px 16px;text-align:center"><div style="font-size:40px;margin-bottom:8px">&#128193;</div><div>No notebooks yet</div><div style="font-size:12px;color:var(--text-muted);margin-top:4px">Create one in the desktop app</div></div>'}`;
 };
 
 // Renders a single mobile note row button.

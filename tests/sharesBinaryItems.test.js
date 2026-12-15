@@ -33,7 +33,10 @@ test('shareIdOf() only decodes notes and folders and honours a table alias', () 
 	assert.match(m[1], /^\(COALESCE\(NULLIF\(\$\{alias\}jop_share_id, ''\), CASE WHEN/);
 });
 
-test('every share fan-out / revoke query goes through shareIdOf()', () => {
+test('every query that finds items by share goes through shareIdOf()', () => {
+	// Access is Joplin Server's job now (it keys user_items by items.id and only writes
+	// them when an invitation is accepted through its API), so the one remaining query
+	// is stopping a share clearing the dead share id from the owner's tree.
 	const uses = src.match(/\$\{shareIdOf\([^)]*\)\}/g) || [];
-	assert.equal(uses.length, 5, 'populateUserItems, notebook lookup, stop-sharing user_items cleanup, stop-sharing share_id clearing and remove-invitee cleanup');
+	assert.equal(uses.length, 1, 'stop-sharing share_id clearing');
 });

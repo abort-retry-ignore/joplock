@@ -1,3 +1,15 @@
+// RFC 6265 does not require a cookie value to be percent-encoded, and other apps on the
+// same domain set cookies Joplock does not control (an SSO proxy's session cookie is
+// sent to every host under it). A value that is not valid percent-encoding is kept as it
+// is: decodeURIComponent throws on it, and one such cookie used to fail every request.
+const decodeCookieValue = value => {
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		return value;
+	}
+};
+
 const parseCookies = cookieHeader => {
 	if (!cookieHeader) return {};
 
@@ -10,7 +22,7 @@ const parseCookies = cookieHeader => {
 		const key = trimmed.slice(0, separatorIndex).trim();
 		const value = trimmed.slice(separatorIndex + 1).trim();
 		if (!key) continue;
-		output[key] = decodeURIComponent(value);
+		output[key] = decodeCookieValue(value);
 	}
 
 	return output;

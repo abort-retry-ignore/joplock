@@ -137,6 +137,7 @@ const withServer = async (mocks, fn) => {
 	try {
 		await fn(port);
 	} finally {
+		server.closeAllConnections(); // a request the server never answered must not hang the file
 		await new Promise(resolve => server.close(resolve));
 	}
 };
@@ -4202,5 +4203,78 @@ test('GET /fragments/mobile/search returns empty for no query', async () => {
 		const res = await request(port, { path: '/fragments/mobile/search?q=' });
 		assert.equal(res.statusCode, 200);
 		assert.ok(res.body.includes('No results'));
+	});
+});
+
+// --- Malformed input must never take the server down (GitHub issue #6) ---
+//
+// Node exits on an unhandled rejection, and the request listener is async: one
+// exception that escaped a route (a bad %-escape in a cookie or a path, a database
+// error) used to stop Joplock for everyone. Under the test runner the same bug shows
+// up as a request that never gets an answer, hence the time limit.
+const answered = (port, options) => Promise.race([
+	request(port, options),
+	new Promise((_, reject) => setTimeout(() => reject(new Error(`no response to ${options.path}`)), 3000).unref()),
+]);
+
+test('an unrelated cookie that is not valid percent-encoding does not stop the login redirect', async () => {
+	await withServer({}, async port => {
+		for (const cookie of ['unrelated=a%cZb', 'unrelated=abcdef%']) {
+			const res = await answered(port, { path: '/', headers: { Cookie: cookie } });
+			assert.equal(res.statusCode, 302, cookie);
+			assert.equal(res.headers.location, '/login', cookie);
+		}
+	});
+});
+
+test('a malformed cookie next to a valid session still signs the user in', async () => {
+	await withServer({}, async port => {
+		const res = await answered(port, { path: '/api/web/me', headers: { Cookie: 'authelia_session=a%cZb; sessionId=test-session' } });
+		assert.equal(res.statusCode, 200);
+		assert.equal(JSON.parse(res.body).user.email, 'user@example.com');
+	});
+});
+
+test('a malformed cookie on an unauthenticated /admin request does not stop the server', async () => {
+	await withServer({}, async port => {
+		const res = await answered(port, { path: '/admin/users', headers: { Cookie: 'unrelated=a%cZb' } });
+		assert.ok(res.statusCode < 500, `got ${res.statusCode}`);
+		assert.equal((await answered(port, { path: '/health' })).statusCode, 200);
+	});
+});
+
+test('a malformed %-escape in a URL path is a 400 and the server keeps running', async () => {
+	await withServer({}, async port => {
+		const bad = '%E0%A4%A';
+		const cases = [
+			['GET', `/api/web/notes/${bad}`], // decoded before authentication
+			['PUT', `/api/web/folders/${bad}`],
+			['GET', `/fragments/editor/${bad}`],
+			['GET', `/fragments/history/${bad}`],
+			['GET', `/resources/${bad}`],
+		];
+		for (const [method, p] of cases) {
+			const res = await answered(port, { path: p, method, body: method === 'PUT' ? '{}' : null, headers: { Cookie: 'sessionId=test-session', 'Content-Type': 'application/json' } });
+			assert.equal(res.statusCode, 400, `${method} ${p}`);
+		}
+		assert.equal((await answered(port, { path: '/health' })).statusCode, 200);
+	});
+});
+
+test('an unexpected error in a route is a 500 and the server keeps running', async () => {
+	await withServer({
+		sessionService: { userBySessionId: async () => { throw new Error('database unreachable'); } },
+	}, async port => {
+		const res = await answered(port, { path: '/admin/users' });
+		assert.equal(res.statusCode, 500);
+		assert.equal((await answered(port, { path: '/health' })).statusCode, 200);
+	});
+});
+
+test('a malformed Host header is a 400 and the server keeps running', async () => {
+	await withServer({}, async port => {
+		const res = await answered(port, { path: '/', headers: { Host: 'a b' } });
+		assert.equal(res.statusCode, 400);
+		assert.equal((await answered(port, { path: '/health' })).statusCode, 200);
 	});
 });

@@ -2,7 +2,7 @@
 
 const { viewportMeta } = require('../templates/shared');
 const { demoUploadCapBytes } = require('../demoMode');
-const { send, sendJson, readRawBody, parseMultipart, contentDispositionFilename, shouldInlineResource } = require('./_helpers');
+const { send, sendJson, readRawBody, parseMultipart, contentDispositionFilename, shouldInlineResource, decodePathSegment } = require('./_helpers');
 
 // Joplin Server rejects files over its formidable maxFileSize (200MB) with an
 // opaque 500 after fully buffering the upload. Guard below that so the client
@@ -38,7 +38,7 @@ const handle = async (url, request, response, ctx) => {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { send(response, 401, 'Unauthorized', { 'Content-Type': 'text/plain' }); return true; }
 
-			const resourceId = decodeURIComponent(url.pathname.slice('/resources/'.length));
+			const resourceId = decodePathSegment(url.pathname.slice('/resources/'.length));
 			if (!resourceId || !/^[0-9a-zA-Z]{32}$/.test(resourceId)) {
 				send(response, 400, 'Invalid resource ID', { 'Content-Type': 'text/plain' });
 				return true;
@@ -121,8 +121,8 @@ const handle = async (url, request, response, ctx) => {
 				'Content-Disposition': disposition,
 			});
 			response.end(blob);
-		} catch {
-			send(response, 500, 'Error loading resource', { 'Content-Type': 'text/plain' });
+		} catch (error) {
+			send(response, error.statusCode || 500, 'Error loading resource', { 'Content-Type': 'text/plain' });
 		}
 		return true;
 	}
@@ -132,7 +132,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendJson(response, 401, { error: 'Session expired' }); return true; }
-			const resourceId = decodeURIComponent(url.pathname.slice('/resources/'.length));
+			const resourceId = decodePathSegment(url.pathname.slice('/resources/'.length));
 			var idClean = resourceId.split(/[?#]/)[0];
 			if (!idClean || idClean.length < 10) { sendJson(response, 400, { error: 'Invalid resource id' }); return true; }
 			await itemWriteService.deleteResource(auth.user.sessionId, idClean, upstreamRequestContext(request));

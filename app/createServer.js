@@ -238,7 +238,7 @@ const createServer = options => {
 	// gzip/brotli the app's own assets once, off the event loop (see serveFile)
 	warmStaticCache(publicDir);
 
-	return http.createServer(async (request, response) => {
+	const handleRequest = async (request, response) => {
 		const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
 		const reqStart = Date.now();
 		log(`${request.method} ${url.pathname}${url.search}`);
@@ -497,6 +497,34 @@ const createServer = options => {
 		} catch {
 			redirect(response, '/login');
 		}
+	};
+
+	// Nothing a single request does may stop the server. The listener is async and Node
+	// exits on an unhandled rejection, so an exception that escaped a route (a malformed
+	// %-escape in a path or a Host header, a database error) used to take Joplock down
+	// for everyone; routes without their own try/catch include ones reached before
+	// authentication.
+	return http.createServer((request, response) => {
+		handleRequest(request, response).catch(error => failRequest(request, response, error));
+	});
+};
+
+const isClientError = error => !!error && (
+	(error.statusCode >= 400 && error.statusCode < 500)
+	|| error instanceof URIError
+	|| error.code === 'ERR_INVALID_URL'
+);
+
+const failRequest = (request, response, error) => {
+	const statusCode = !isClientError(error) ? 500 : (error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 400);
+	if (statusCode === 500) {
+		process.stderr.write(`[joplock] ${request.method} ${String(request.url).split('?')[0]} failed: ${error && error.stack ? error.stack : error}\n`);
+	}
+	if (response.writableEnded) return;
+	if (response.headersSent) { response.destroy(); return; }
+	send(response, statusCode, http.STATUS_CODES[statusCode] || 'Error', {
+		'Content-Type': 'text/plain; charset=utf-8',
+		'Cache-Control': 'no-store',
 	});
 };
 

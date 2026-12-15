@@ -1,6 +1,6 @@
 'use strict';
 
-const { parseBody, TRASH_FOLDER_ID, selectedFolderForNav, navPanelOob, assertVaultNoteBodyEncrypted } = require('./_helpers');
+const { parseBody, TRASH_FOLDER_ID, selectedFolderForNav, navPanelOob, assertVaultNoteBodyEncrypted, decodePathSegment } = require('./_helpers');
 const templates = require('../templates');
 
 const handle = async (url, request, response, ctx) => {
@@ -12,11 +12,11 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="empty-hint">Session expired.</div>'); return true; }
-			const noteId = decodeURIComponent(url.pathname.slice('/fragments/history/'.length));
+			const noteId = decodePathSegment(url.pathname.slice('/fragments/history/'.length));
 			const snapshots = historyService ? await historyService.listSnapshots(noteId) : [];
 			sendHtml(response, 200, templates.historyModalFragment(noteId, snapshots));
 		} catch (error) {
-			sendHtml(response, 500, `<div class="empty-hint">Error: ${templates.escapeHtml(error.message || `${error}`)}</div>`);
+			sendHtml(response, error.statusCode || 500, `<div class="empty-hint">Error: ${templates.escapeHtml(error.message || `${error}`)}</div>`);
 		}
 		return true;
 	}
@@ -26,12 +26,12 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="empty-hint">Session expired.</div>'); return true; }
-			const snapshotId = decodeURIComponent(url.pathname.slice('/fragments/history-snapshot/'.length));
+			const snapshotId = decodePathSegment(url.pathname.slice('/fragments/history-snapshot/'.length));
 			const snapshot = historyService ? await historyService.getSnapshot(snapshotId) : null;
 			if (!snapshot) { sendHtml(response, 404, '<div class="empty-hint">Snapshot not found.</div>'); return true; }
 			sendHtml(response, 200, templates.historySnapshotPreviewFragment(snapshot));
 		} catch (error) {
-			sendHtml(response, 500, `<div class="empty-hint">Error: ${templates.escapeHtml(error.message || `${error}`)}</div>`);
+			sendHtml(response, error.statusCode || 500, `<div class="empty-hint">Error: ${templates.escapeHtml(error.message || `${error}`)}</div>`);
 		}
 		return true;
 	}
@@ -42,8 +42,8 @@ const handle = async (url, request, response, ctx) => {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<span class="autosave-error">Session expired</span>'); return true; }
 			const parts = url.pathname.slice('/fragments/history/'.length).split('/restore/');
-			const noteId = decodeURIComponent(parts[0]);
-			const snapshotId = decodeURIComponent(parts[1] || '');
+			const noteId = decodePathSegment(parts[0]);
+			const snapshotId = decodePathSegment(parts[1] || '');
 			const snapshot = historyService ? await historyService.getSnapshot(snapshotId) : null;
 			if (!snapshot || snapshot.noteId !== noteId) { sendHtml(response, 404, '<span class="autosave-error">Snapshot not found</span>'); return true; }
 			const body = await parseBody(request);

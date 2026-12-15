@@ -1,6 +1,6 @@
 'use strict';
 
-const { sendJson, parseBody, normalizeStoredFolderId, assertVaultNoteBodyEncrypted, publicItem, publicItems } = require('./_helpers');
+const { sendJson, parseBody, normalizeStoredFolderId, assertVaultNoteBodyEncrypted, publicItem, publicItems, decodePathSegment } = require('./_helpers');
 const { DEMO_BLOCKED_SETTINGS } = require('../demoMode');
 const {
 	resolveItemShareAccess, resolveFolderShareState, assertCanWrite, assertOwnerForDestructive, deriveShareFieldsForMove,
@@ -269,7 +269,7 @@ const handle = async (url, request, response, ctx) => {
 			try {
 				const auth = await authenticatedUser(request);
 				if (auth.error) { sendJson(response, 401, { error: auth.error }); return true; }
-				const folderId = decodeURIComponent(pinMatch[1]);
+				const folderId = decodePathSegment(pinMatch[1]);
 				const current = await settingsService.settingsByUserId(auth.user.id);
 				let pinned = Array.isArray(current.pinnedFolders) ? current.pinnedFolders.slice() : [];
 				if (request.method === 'PUT') {
@@ -326,7 +326,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendJson(response, 401, { error: auth.error }); return true; }
-			const folderId = decodeURIComponent(url.pathname.slice('/api/web/folders/'.length));
+			const folderId = decodePathSegment(url.pathname.slice('/api/web/folders/'.length));
 			if (!folderId) { sendJson(response, 404, { error: 'Folder not found' }); return true; }
 			await folderOps.deleteFolder({ user: auth.user, folderId, requestContext: upstreamRequestContext(request) });
 			sendJson(response, 204, {});
@@ -341,7 +341,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendJson(response, 401, { error: auth.error }); return true; }
-			const folderId = decodeURIComponent(url.pathname.slice('/api/web/folders/'.length));
+			const folderId = decodePathSegment(url.pathname.slice('/api/web/folders/'.length));
 			if (!folderId) { sendJson(response, 404, { error: 'Folder not found' }); return true; }
 			const body = await parseBody(request);
 			const hasTitle = Object.prototype.hasOwnProperty.call(body, 'title');
@@ -689,7 +689,7 @@ const handle = async (url, request, response, ctx) => {
 
 	// /api/web/notes/:id
 	if (url.pathname.startsWith('/api/web/notes/')) {
-		const noteId = decodeURIComponent(url.pathname.slice('/api/web/notes/'.length));
+		const noteId = decodePathSegment(url.pathname.slice('/api/web/notes/'.length));
 		if (request.method === 'PUT') {
 			try {
 				const auth = await authenticatedUser(request);
@@ -778,14 +778,14 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendJson(response, 401, { error: auth.error }); return true; }
-			const folderId = decodeURIComponent(url.pathname.slice('/api/web/vaults/'.length));
+			const folderId = decodePathSegment(url.pathname.slice('/api/web/vaults/'.length));
 			if (!folderId) { sendJson(response, 404, { error: 'Vault not found' }); return true; }
 			if (!vaultService) { sendJson(response, 404, { error: 'Vault not found' }); return true; }
 			const vault = await vaultService.getVaultByFolderId(auth.user.id, folderId);
 			if (!vault) { sendJson(response, 404, { error: 'Vault not found' }); return true; }
 			sendJson(response, 200, { item: { folderId: vault.folderId, salt: vault.salt, verify: vault.verify, createdAt: vault.createdAt } });
 		} catch (error) {
-			sendJson(response, 500, { error: error.message || `${error}` });
+			sendJson(response, error.statusCode || 500, { error: error.message || `${error}` });
 		}
 		return true;
 	}
@@ -822,7 +822,7 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendJson(response, 401, { error: auth.error }); return true; }
-			const folderId = decodeURIComponent(url.pathname.slice('/api/web/vaults/'.length));
+			const folderId = decodePathSegment(url.pathname.slice('/api/web/vaults/'.length));
 			if (!folderId) { sendJson(response, 404, { error: 'Vault not found' }); return true; }
 			if (!vaultService) { sendJson(response, 503, { error: 'Vault service unavailable' }); return true; }
 			await vaultService.deleteVault(auth.user.id, folderId);

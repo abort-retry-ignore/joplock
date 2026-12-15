@@ -7,7 +7,7 @@ const shareDialog = (notebookId, notebookTitle, isOwner = true, shareId = '', ne
 <div class="folder-modal" id="share-modal" hidden data-share-owner="${isOwner ? '1' : '0'}" data-share-id="${escapeHtml(shareId)}">
 	<div class="folder-modal-card" style="min-width:min(420px,92vw)">
 		<h3 class="folder-modal-title">Share &ldquo;${escapeHtml(notebookTitle || 'Untitled')}&rdquo;</h3>
-		${isOwner ? `<p class="lock-modal-warning" style="margin:0 0 12px;opacity:.85">Invite a user by email. Access is granted immediately (no confirmation required).</p>
+		${isOwner ? `<p class="lock-modal-warning" style="margin:0 0 12px;opacity:.85">Invite someone by email. They get access once they accept the invitation, in Joplock or in a Joplin app.</p>
 		${nested ? '<p class="share-nested-note" style="margin:0 0 12px;opacity:.85;font-size:13px">This notebook is inside another notebook. Sharing it moves it to the top level, together with its sub-notebooks and notes.</p>' : ''}
 		<div class="share-invite-form" style="display:flex;gap:8px;margin-bottom:10px">
 			<input type="email" id="share-invite-email" class="login-input" placeholder="user@example.com" style="flex:1" />
@@ -31,7 +31,7 @@ const shareInviteesList = invitees => {
 	if (!invitees || !invitees.length) return '<div class="empty-hint">No people with access yet</div>';
 	return invitees.map(inv => {
 		const status = Number(inv.status);
-		const statusLabel = status === 1 ? 'Has access' : (status === 0 ? 'Pending' : 'Rejected');
+		const statusLabel = status === 1 ? 'Has access' : (status === 0 ? 'Invited' : 'Declined');
 		const role = inv.can_write || inv.canWrite ? 'Editor' : 'Viewer';
 		const email = inv.email || inv.user_email || inv.user_id || 'Unknown';
 		const id = inv.id || '';
@@ -44,26 +44,48 @@ const shareInviteesList = invitees => {
 	}).join('');
 };
 
-const shareInboxBadge = count => {
-	if (!count) return '';
-	return `<span id="share-inbox-badge" class="share-inbox-badge" onclick="openShareInbox()" title="${count} pending share invitation${count !== 1 ? 's' : ''}">${count}</span>`;
+// Placeholder at the top of the notebook list (desktop nav, mobile folders). It asks
+// for the banner as soon as it is in the page, so every list render shows fresh
+// invitations without the many callers of the list templates having to know them.
+const shareInboxSlot = () => '<div class="share-inbox-slot" hx-get="/fragments/shares/inbox-banner" hx-trigger="load" hx-swap="outerHTML"></div>';
+
+const invitationFrom = inv => inv.ownerName && inv.ownerEmail
+	? `${inv.ownerName} (${inv.ownerEmail})`
+	: (inv.ownerName || inv.ownerEmail || 'someone');
+
+const shareInboxBanner = invitations => {
+	if (!invitations || !invitations.length) return '';
+	const first = invitations[0];
+	// The notebook first: the nav is narrow and an email address would push it out of view.
+	// Who shared it is in the tooltip and the inbox.
+	const from = first.ownerName || first.ownerEmail || '';
+	const text = invitations.length === 1
+		? `${first.notebookTitle ? `&ldquo;${escapeHtml(first.notebookTitle)}&rdquo;` : 'A notebook'} shared with you`
+		: `${invitations.length} notebooks shared with you`;
+	const tip = invitations.length === 1 && from ? `Shared with you by ${escapeHtml(from)}` : 'Share invitations';
+	return `<button type="button" class="share-inbox-banner" onclick="openShareInbox()" title="${tip}">
+	<span class="share-inbox-banner-text">${text}</span>
+	<span class="share-inbox-banner-action">Review</span>
+</button>`;
 };
 
-const shareInboxModal = invites => {
-	const body = (!invites || !invites.length)
+const shareInboxModal = invitations => {
+	const body = (!invitations || !invitations.length)
 		? '<div class="empty-hint">No pending invitations</div>'
-		: invites.map(inv => `<div class="share-inbox-item" data-invite-id="${escapeHtml(inv.id)}" style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border,rgba(255,255,255,.08))">
-			<div style="flex:1;min-width:0">
-				<div>${escapeHtml(inv.notebook_title || inv.notebook_id || 'Notebook')}</div>
-				<div style="opacity:.7;font-size:12px">from ${escapeHtml(inv.owner_email || 'someone')}</div>
+		: invitations.map(inv => `<div class="share-inbox-item" data-invite-id="${escapeHtml(inv.id)}">
+			<div class="share-inbox-item-text">
+				<div class="share-inbox-notebook">${escapeHtml(inv.notebookTitle || 'Shared notebook')}</div>
+				<div class="share-inbox-from">from ${escapeHtml(invitationFrom(inv))}</div>
+				${inv.encrypted ? '<div class="share-inbox-encrypted">End-to-end encrypted: accept it in a Joplin app.</div>' : ''}
 			</div>
-			<button type="button" class="btn btn-sm btn-primary" onclick="acceptShareInvite('${escapeHtml(inv.id)}')">Accept</button>
-			<button type="button" class="btn btn-sm btn-secondary" onclick="rejectShareInvite('${escapeHtml(inv.id)}')">Reject</button>
+			${inv.encrypted ? '' : `<button type="button" class="btn btn-sm btn-primary share-inbox-accept" onclick="acceptShareInvite('${escapeHtml(inv.id)}')">Accept</button>`}
+			<button type="button" class="btn btn-sm btn-secondary share-inbox-reject" onclick="rejectShareInvite('${escapeHtml(inv.id)}')">Decline</button>
 		</div>`).join('');
 	return `<div class="folder-modal-backdrop" id="share-inbox-backdrop" hidden onclick="closeShareInbox()"></div>
 <div class="folder-modal" id="share-inbox-modal" hidden>
-	<div class="folder-modal-card">
-		<h3 class="folder-modal-title">Share invitations</h3>
+	<div class="folder-modal-card share-inbox-card">
+		<h3 class="folder-modal-title">Shared with you</h3>
+		<div class="share-inbox-error" id="share-inbox-error" hidden></div>
 		<div class="share-inbox-body" id="share-inbox-body">${body}</div>
 		<div class="folder-modal-actions">
 			<button type="button" class="btn btn-sm btn-secondary" onclick="closeShareInbox()">Close</button>
@@ -72,4 +94,4 @@ const shareInboxModal = invites => {
 </div>`;
 };
 
-module.exports = { shareDialog, shareInviteesList, shareInboxBadge, shareInboxModal };
+module.exports = { shareDialog, shareInviteesList, shareInboxSlot, shareInboxBanner, shareInboxModal };

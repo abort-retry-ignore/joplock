@@ -10,6 +10,7 @@ const {
 const {
 	resolveItemShareAccess, resolveFolderShareState, assertCanWrite, assertOwnerForDestructive, deriveShareFieldsForMove,
 } = require('../items/shareAccess');
+const { pendingInvitations } = require('./shares');
 const templates = require('../templates');
 
 const editorPanelOob = html => `<div id="editor-panel" hx-swap-oob="innerHTML">${html}</div>`;
@@ -28,7 +29,7 @@ const createdNoteFallback = (created, parentId, title = 'Untitled note', body = 
 const handle = async (url, request, response, ctx) => {
 	const { sendHtml, authenticatedUser, itemService, itemWriteService, folderOps,
 		historyService, upstreamRequestContext, navData, userSettings, saveLastNoteState,
-		plainNoteTitle, vaultService } = ctx;
+		plainNoteTitle, vaultService, database } = ctx;
 
 	// Helper: enrich a note with vault info from its parent folder
 	const enrichNoteWithVault = async (userId, note, folders) => {
@@ -60,9 +61,22 @@ const handle = async (url, request, response, ctx) => {
 		try {
 			const auth = await authenticatedUser(request);
 			if (auth.error) { sendHtml(response, 401, '<div class="empty-hint">Session expired.</div>'); return true; }
-			sendHtml(response, 200, templates.shareInboxModal([]));
+			sendHtml(response, 200, templates.shareInboxModal(await pendingInvitations(database, itemService, auth.user.id)));
 		} catch (error) {
 			sendHtml(response, error.statusCode || 500, `<div class="empty-hint">Error: ${templates.escapeHtml(error.message || `${error}`)}</div>`);
+		}
+		return true;
+	}
+
+	// GET /fragments/shares/inbox-banner — fills the slot at the top of the notebook
+	// list (desktop nav and mobile folders): a banner while invitations wait, else nothing.
+	if (url.pathname === '/fragments/shares/inbox-banner' && request.method === 'GET') {
+		try {
+			const auth = await authenticatedUser(request);
+			if (auth.error) { sendHtml(response, 200, ''); return true; }
+			sendHtml(response, 200, templates.shareInboxBanner(await pendingInvitations(database, itemService, auth.user.id)));
+		} catch {
+			sendHtml(response, 200, ''); // a banner is never worth an error in the notebook list
 		}
 		return true;
 	}

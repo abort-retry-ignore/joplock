@@ -76,7 +76,7 @@ test.describe('share modal', () => {
 		await teardownTestData(page, { folders: [folder] });
 	});
 
-	test('invite reader user with can_write shows Has access', async ({ page }) => {
+	test('invite reader user with can_write shows Invited until they accept', async ({ page }) => {
 		if (!hasAdminCredentials()) test.skip();
 		await login(page);
 		const folder = slug('share-invite');
@@ -84,7 +84,7 @@ test.describe('share modal', () => {
 
 		await shareNotebookWithEmail(page, folder, SHARE_READER_EMAIL);
 		const row = page.locator('.share-person-row', { has: page.locator('.share-person-email', { hasText: SHARE_READER_EMAIL }) });
-		await expect(row.locator('.share-person-status')).toContainText('Has access');
+		await expect(row.locator('.share-person-status')).toContainText('Invited');
 		const cb = row.locator('.share-can-write-cb');
 		await expect(cb).toBeChecked();
 

@@ -75,7 +75,21 @@ test.describe('nested notebooks and sharing', () => {
 		return shareId;
 	};
 
+	// The invitation waits for the reader: they accept it (here through the JSON API;
+	// share-access.spec.js covers the banner and inbox).
+	const acceptAsReader = async (readerPage, folderId) => {
+		const list = await api(readerPage, 'GET', '/api/web/shares/invitations');
+		const invitation = (list.data.items || []).find(i => i.notebookId === folderId);
+		expect(invitation, 'the reader has an invitation').toBeTruthy();
+		const accepted = await api(readerPage, 'POST', `/api/web/shares/invites/${invitation.id}/accept`);
+		expect(accepted.status, accepted.text).toBe(200);
+	};
+
+	// Joplin Server applies share changes (moving items in or out, new items) on a 10 s task.
+	const SHARE_TASK = { timeout: 30000 };
+
 	test('the whole subtree is shared, then moved in/out, then unshared', async ({ ownerPage, readerPage }) => {
+		test.setTimeout(180000); // three waits for Joplin Server's share task
 		await acceptDialogs(ownerPage);
 		await acceptDialogs(readerPage);
 		const base = slug('share-nest');
@@ -91,6 +105,8 @@ test.describe('nested notebooks and sharing', () => {
 
 			const shareId = await shareWithReader(ownerPage, root);
 			await loginAs(readerPage, SHARE_READER_EMAIL, SHARE_READER_PASSWORD);
+			expect((await visibleFolderIds(readerPage)).has(root), 'nothing before the invitation is accepted').toBe(false);
+			await acceptAsReader(readerPage, root);
 
 			// 1. Every level reaches the reader, with the tree intact; unrelated data does not.
 			const rFolders = (await api(readerPage, 'GET', '/api/web/folders')).data.items;
@@ -115,8 +131,8 @@ test.describe('nested notebooks and sharing', () => {
 			// 2. Moving a notebook (with its subtree) INTO the share grants it.
 			const r1 = await api(ownerPage, 'PUT', `/api/web/folders/${outside}`, { parentId: sub });
 			expect(r1.status, r1.text).toBe(200);
-			await expect.poll(async () => (await visibleFolderIds(readerPage)).has(outside)).toBe(true);
-			await expect.poll(async () => (await visibleNoteIds(readerPage)).has(nOutside)).toBe(true);
+			await expect.poll(async () => (await visibleFolderIds(readerPage)).has(outside), SHARE_TASK).toBe(true);
+			await expect.poll(async () => (await visibleNoteIds(readerPage)).has(nOutside), SHARE_TASK).toBe(true);
 			const moved = (await api(readerPage, 'GET', '/api/web/folders')).data.items.find(f => f.id === outside);
 			expect(moved.parentId).toBe(sub);
 			expect(moved.shareId).toBe(shareId);
@@ -124,15 +140,15 @@ test.describe('nested notebooks and sharing', () => {
 			// 3. Moving it back OUT revokes the reader's access to the notebook and its notes.
 			const r2 = await api(ownerPage, 'PUT', `/api/web/folders/${outside}`, { parentId: '' });
 			expect(r2.status, r2.text).toBe(200);
-			await expect.poll(async () => (await visibleFolderIds(readerPage)).has(outside)).toBe(false);
-			await expect.poll(async () => (await visibleNoteIds(readerPage)).has(nOutside)).toBe(false);
+			await expect.poll(async () => (await visibleFolderIds(readerPage)).has(outside), SHARE_TASK).toBe(false);
+			await expect.poll(async () => (await visibleNoteIds(readerPage)).has(nOutside), SHARE_TASK).toBe(false);
 			expect((await visibleFolderIds(readerPage)).has(sub), 'the rest of the share is untouched').toBe(true);
 			const ownerView = (await api(ownerPage, 'GET', '/api/web/folders')).data.items.find(f => f.id === outside);
 			expect(ownerView.shareId || '').toBe('');
 
 			// 4. A sub-notebook created inside the share inherits it and reaches the reader.
 			const fresh = await mkFolder(ownerPage, `${base}-fresh`, leaf);
-			await expect.poll(async () => (await visibleFolderIds(readerPage)).has(fresh)).toBe(true);
+			await expect.poll(async () => (await visibleFolderIds(readerPage)).has(fresh), SHARE_TASK).toBe(true);
 
 			// 5. Stopping the share removes every level for the reader.
 			const stopped = await api(ownerPage, 'DELETE', `/api/web/shares/${shareId}`);
@@ -166,9 +182,22 @@ test.describe('nested notebooks and sharing', () => {
 		try {
 			const root = await mkFolder(ownerPage, `${base}-root`);
 			const sub = await mkFolder(ownerPage, `${base}-sub`, root);
-			await shareWithReader(ownerPage, root);
+			const shareId = await shareWithReader(ownerPage, root);
 			await loginAs(readerPage, SHARE_READER_EMAIL, SHARE_READER_PASSWORD);
+			await acceptAsReader(readerPage, root);
 			await expect.poll(async () => (await visibleFolderIds(readerPage)).has(sub)).toBe(true);
+
+			// "Can edit" decides whether the reader may change the owner's notes. (The check
+			// never ran in production before: a reader was always refused, whatever it said.)
+			const note = await mkNote(ownerPage, `${base}-n`, sub);
+			await expect.poll(async () => (await visibleNoteIds(readerPage)).has(note), SHARE_TASK).toBe(true);
+			const edit = await api(readerPage, 'PUT', `/api/web/notes/${note}`, { title: `${base}-n`, body: 'edited by the reader', parentId: sub });
+			expect(edit.status, edit.text).toBe(200);
+			const invitees = (await api(ownerPage, 'GET', `/api/web/shares/${shareId}/invites`)).data.items;
+			const readerInvite = invitees.find(i => i.email === SHARE_READER_EMAIL);
+			expect((await api(ownerPage, 'PATCH', `/api/web/shares/invites/${readerInvite.id}`, { can_write: 0 })).status).toBe(200);
+			const refused = await api(readerPage, 'PUT', `/api/web/notes/${note}`, { title: `${base}-n`, body: 'not allowed', parentId: sub });
+			expect(refused.status).toBe(403);
 
 			const create = await api(readerPage, 'POST', '/api/web/folders', { title: `${base}-nope`, parentId: sub });
 			expect(create.status).toBe(403);

@@ -354,6 +354,22 @@ async function shareNotebookWithEmail(page, folderTitle, email) {
 	await expect(page.locator('.share-person-email', { hasText: email })).toBeVisible({ timeout: 15000 });
 }
 
+// An invitation waits for the recipient's answer: the banner at the top of the
+// notebook list opens the inbox, where they accept it.
+async function acceptShareInvitation(page, folderTitle) {
+	const banner = page.locator('#nav-panel .share-inbox-banner');
+	await expect(banner).toBeVisible({ timeout: 15000 });
+	await banner.click();
+	const item = shareInvitationItem(page, folderTitle);
+	await expect(item).toBeVisible({ timeout: 10000 });
+	await item.locator('.share-inbox-accept').click();
+	await expect(item).toBeHidden({ timeout: 10000 });
+}
+
+function shareInvitationItem(page, folderTitle) {
+	return page.locator('#share-inbox-modal .share-inbox-item', { has: page.locator('.share-inbox-notebook', { hasText: folderTitle }) });
+}
+
 async function closeShareDialog(page) {
 	await page.locator('#share-modal button:has-text("Close")').click();
 	await expect(page.locator('#share-modal')).toBeHidden({ timeout: 5000 });
@@ -407,6 +423,8 @@ module.exports = {
 	ADMIN_EMAIL: DEV_EMAIL,
 	ADMIN_PASSWORD: DEV_PASSWORD,
 	hasAdminCredentials: () => !!(DEV_EMAIL && DEV_PASSWORD),
+	acceptShareInvitation,
+	shareInvitationItem,
 	createDesktopNote,
 	createNotebook,
 	createUserViaAdmin,

@@ -8,6 +8,11 @@
 // sync change event (an API write). Updating descendants with silent database
 // writes used to leave a subtree that was moved OUT of a share sitting in the
 // recipient's Joplin app.
+//
+// Invitations are accepted, never assumed (GitHub issues #4 and #5): Joplock used to
+// mark them accepted in the database, so Joplin Server never gave the recipient the
+// notebook, and it read its own access rows, so a notebook shared from a Joplin app
+// never showed in Joplock.
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -26,6 +31,10 @@ describe('Shared nested notebooks reach a stock Joplin client', { skip, concurre
 		client = await new JoplinClient('share').init();
 	});
 	after(async () => {
+		if (client && ids.fromApp) {
+			try { await client.run('share', 'delete', ids.fromApp, '--force'); } catch { /* best effort */ }
+			try { await client.run('rmbook', ids.fromApp, '--force'); await client.sync(); } catch { /* best effort */ }
+		}
 		if (client) client.close();
 		if (owner) {
 			if (shareId) await owner.request('DELETE', `/api/web/shares/${shareId}`);
@@ -44,7 +53,7 @@ describe('Shared nested notebooks reach a stock Joplin client', { skip, concurre
 		return { folders, notes, folderTitles: folders.map(f => f.title.replace(`${PREFIX}-`, '')).sort(), noteTitles: notes.map(n => n.title.replace(`${PREFIX}-`, '')).sort() };
 	};
 
-	it('shares the whole subtree: notebooks keep their nesting and share id, notes come along', async () => {
+	it('an invitation from Joplock waits for the recipient; accepted in their Joplin app, the whole subtree arrives', async () => {
 		ids.root = await owner.createFolder(`${PREFIX}-root`);
 		ids.sub = await owner.createFolder(`${PREFIX}-sub`, ids.root);
 		ids.leaf = await owner.createFolder(`${PREFIX}-leaf`, ids.sub);
@@ -52,9 +61,15 @@ describe('Shared nested notebooks reach a stock Joplin client', { skip, concurre
 		ids.noteLeaf = await owner.createNote(`${PREFIX}-note-leaf`, 'l', ids.leaf);
 		const share = await owner.ok('POST', '/api/web/shares', { json: { notebookId: ids.root } });
 		shareId = share.data.id;
-		await owner.ok('POST', `/api/web/shares/${shareId}/invites`, { json: { email: ACCOUNT.email, can_write: 1 } });
+		const invite = await owner.ok('POST', `/api/web/shares/${shareId}/invites`, { json: { email: ACCOUNT.email, can_write: 1 } });
+		assert.equal(invite.data.status, 0, 'the invitation is pending');
 
-		const v = await view();
+		let v = await view();
+		assert.deepEqual(v.folderTitles, [], 'nothing arrives before the invitation is accepted');
+
+		// issue #5: the recipient accepts in their Joplin app (Joplin Mobile does the same)
+		await client.run('share', 'accept', ids.root);
+		v = await view();
 		assert.deepEqual(v.folderTitles, ['leaf', 'root', 'sub']);
 		assert.deepEqual(v.noteTitles, ['note-leaf', 'note-root']);
 		const byId = Object.fromEntries(v.folders.map(f => [f.id, f]));
@@ -62,6 +77,11 @@ describe('Shared nested notebooks reach a stock Joplin client', { skip, concurre
 		assert.equal(byId[ids.sub].parent_id, ids.root);
 		assert.equal(byId[ids.leaf].parent_id, ids.sub);
 		for (const f of v.folders) assert.equal(f.share_id, shareId, `${f.title} carries the share id`);
+
+		// ... and sees it in Joplock too
+		const recipient = await Joplock.login(ACCOUNT.email, ACCOUNT.password);
+		const theirs = (await recipient.folders()).map(f => f.id);
+		for (const id of [ids.root, ids.sub, ids.leaf]) assert.ok(theirs.includes(id), `${id} is in the recipient's Joplock`);
 	});
 
 	it('a notebook (with sub-notebook and notes) moved INTO the share arrives; moved back OUT it disappears with all of it', async () => {
@@ -105,13 +125,9 @@ describe('Shared nested notebooks reach a stock Joplin client', { skip, concurre
 		assert.equal(back.author, 'Recipient Author', "the recipient's author field survives an owner edit in Joplock");
 	});
 
-	// KNOWN GAP (predates nested notebooks): Joplock decides who may see an item from its
-	// own `user_items` rows keyed by jop_id, while Joplin Server keys them by items.id. A note
-	// a collaborator creates in a Joplin app therefore never appears for the share OWNER in
-	// Joplock (it does appear in the owner's Joplin apps). Fixing it means changing the share
-	// access model together with Joplock's own removal paths, otherwise removed users would
-	// keep access. Tracked here as a todo so it stays visible without failing the suite.
-	it('notes a collaborator creates in the share are visible to the owner in Joplock', { todo: 'share access model: jop_id vs items.id user_items rows' }, async () => {
+	// Joplin Server gives the share owner a row for a collaborator's new note; Joplock used
+	// to read only its own rows (keyed by jop_id), so the owner never saw it in Joplock.
+	it('notes a collaborator creates in the share are visible to the owner in Joplock', async () => {
 		await client.run('use', `${PREFIX}-leaf`);
 		await client.run('mknote', `${PREFIX}-note-from-recipient`);
 		await client.sync();
@@ -120,6 +136,32 @@ describe('Shared nested notebooks reach a stock Joplin client', { skip, concurre
 		const recipient = await Joplock.login(ACCOUNT.email, ACCOUNT.password);
 		await recipient.cleanup(`${PREFIX}-note-from-recipient`);
 		assert.ok(theirs, "the owner sees the collaborator's note in Joplock");
+	});
+
+	it('a notebook shared FROM a Joplin app is an invitation in Joplock; accepted, it shows; left, it goes (the app keeps it)', async () => {
+		const ownerEmail = process.env.PLAYWRIGHT_ADMIN_EMAIL || process.env.JOPLOCK_ADMIN_EMAIL;
+		await client.run('mkbook', `${PREFIX}-from-app`);
+		await client.run('use', `${PREFIX}-from-app`);
+		await client.run('mknote', `${PREFIX}-from-app-note`);
+		await client.sync();
+		const appFolder = await client.folder(`${PREFIX}-from-app`);
+		ids.fromApp = appFolder.id;
+		await client.run('share', 'add', appFolder.id, ownerEmail);
+
+		const invitation = (await owner.ok('GET', '/api/web/shares/invitations')).data.items.find(i => i.notebookId === appFolder.id);
+		assert.ok(invitation, 'the invitation is listed in Joplock');
+		assert.equal(invitation.notebookTitle, `${PREFIX}-from-app`);
+		assert.ok(!(await owner.folders()).some(f => f.id === appFolder.id), 'not visible before accepting');
+
+		await owner.ok('POST', `/api/web/shares/invites/${invitation.id}/accept`);
+		assert.ok((await owner.folders()).some(f => f.id === appFolder.id), 'issue #4: the shared notebook shows in Joplock');
+		assert.ok((await owner.noteHeaders()).some(n => n.title === `${PREFIX}-from-app-note`), 'with its notes');
+		assert.equal((await owner.ok('GET', '/api/web/shares/invitations')).data.items.filter(i => i.notebookId === appFolder.id).length, 0, 'no longer pending');
+
+		await owner.ok('POST', `/api/web/shares/${invitation.shareId}/leave`);
+		assert.ok(!(await owner.folders()).some(f => f.id === appFolder.id), 'gone from Joplock after leaving');
+		await client.sync();
+		assert.ok(await client.folderById(appFolder.id), "the sharer's notebook is untouched");
 	});
 
 	it('stopping the share takes every level away from the recipient and leaves the owner able to edit', async () => {

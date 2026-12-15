@@ -46,7 +46,15 @@ test('moving a subtree OUT of a share clears the share id through the API too (t
 	await w.sync.setSubtreeShare({ ownerId: 'u', folderId: 'root', shareId: '', previousShareId: 'S1', sessionId: 'sess', requestContext: {} });
 	assert.equal(w.apiWrites.length, 5);
 	for (const [, , fields] of w.apiWrites) assert.deepEqual(fields, { shareId: '', isShared: false });
-	assert.ok(w.sql.some(t => /DELETE FROM user_items/.test(t)), "Joplock's own recipient rows are revoked as well");
+	// Recipients lose access because Joplin Server sees these API writes change the share
+	// id. Joplock keeps no access rows of its own (issues #4/#5: no Joplin app read them).
+	assert.ok(!w.sql.some(t => /user_items|share_users/.test(t)), 'no access rows are written by Joplock');
+});
+
+test('moving a subtree INTO a share writes no access rows: Joplin Server gives recipients access from the API writes', async () => {
+	const w = world({ folders: TREE, notes: NOTES });
+	await w.sync.setSubtreeShare({ ownerId: 'u', folderId: 'root', shareId: 'S1', previousShareId: '', sessionId: 'sess', requestContext: {} });
+	assert.ok(!w.sql.some(t => /user_items|share_users/.test(t)));
 });
 
 test('items already in the target share are not rewritten', async () => {

@@ -65,6 +65,8 @@ JOPLOCK_ADMIN_EMAIL="admin@example.com" JOPLOCK_ADMIN_PASSWORD="..." npx playwri
 
 Multi-user fixtures use `test.extend` with per-test `ownerPage`/`readerPage` (separate browser pages). All tests are `desktop`-only and skip on mobile (right-click context menu). Dialogs are auto-accepted by `acceptDialogs()` in `beforeEach`.
 
+A share invitation is **pending until the reader accepts it** (`docs/agents/notebooks-and-sharing.md`): after `loginAs(readerPage, ...)` call `acceptShareInvitation(readerPage, folderTitle)` (banner, inbox, Accept) or, in API-driven specs, accept through `GET /api/web/shares/invitations` + `POST /api/web/shares/invites/:id/accept`. Moves into or out of a share reach the reader through Joplin Server's 10 s share task, so poll with a timeout of about 30 s.
+
 Test data uses `slug('share-...')` prefixes and is cleaned via `teardownTestData` per test. The global teardown also purges `share-*` prefixed folders (add `'share-'` to the prefix list in `global-teardown.js` if missing).
 
 ## Development Stack
